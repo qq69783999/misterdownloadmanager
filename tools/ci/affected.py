@@ -47,13 +47,19 @@ ROOT_FULL = [
     ".github/workflows/**",
     ".github/actions/**",
     "tools/ci/**",
+    # Windows 7's build: its toolchain and the windows-link fork's check (a patch in every build).
+    "tools/win7/**",
     "deny.toml",
+    # The version's forms for every build that isn't Rust's (the installers, the add-on's pack, the
+    # release workflows): tools/release/version.py, Cargo.toml's one reader.
+    "tools/release/version.py",
 ]
 
 # Inputs outside a crate's own folder, and what they affect. Every rule that matches a file
 # applies (a crate's own files get their crate as well). `crates` are package names; `flags`:
 #   windows / macos - that system's leg (pull requests; full runs have every leg)
 #   android, fuzz, extension, translations - those jobs
+#   phone-shots - the phone's screens (android.yml's shots job), when android runs too
 #   codeql - every CodeQL language
 # A new file a crate reads (include_str!, include_bytes!, build.rs, a test reading a file) must be
 # matched here or lie inside the crate: tools/ci/tests checks every such read.
@@ -69,6 +75,11 @@ class Rule:
 RULES = [
     # The app itself: Windows is its main system, so any change to it runs there.
     Rule("crates/app/**", flags=("windows",), why="the app runs on Windows first"),
+    # The phone's screens are drawn by mdm-app and mdm-android (Windows-only code aside).
+    Rule("crates/app/**", flags=("phone-shots",), why="the phone's screens are the app's",
+         unless=("**/win32.rs", "**/*.md")),
+    Rule("crates/android/**", flags=("phone-shots",), why="the phone's screens are the app's",
+         unless=("**/*.md",)),
     # Windows- and unix-only files, wherever they are.
     Rule("**/win32.rs", flags=("windows",), why="Windows-only code"),
     Rule("**/unix.rs", flags=("macos",), why="unix-only code (Linux and macOS)"),
@@ -80,10 +91,14 @@ RULES = [
     # crates/crash/tests/in_frame.rs reads the app's unix.rs; remote serves the app's icon.
     Rule("crates/app/src/unix.rs", crates=("mdm-crash",), why="read by mdm-crash's tests"),
     Rule("crates/app/assets/icons/app/mdm-256.png", crates=("mdm-remote",), why="mdm-remote serves it"),
+    Rule("crates/app/assets/icons/app/mdm.ico", crates=("mdm-cli", "mdm-mcp", "mdm-nmhost"),
+         why="the helper programs' build scripts embed it"),
     # The app's catalogs (build.rs packs them; theme.rs' tests read them; the extension's
     # locale files are made from them; the translations guard reads them).
-    Rule("i18n/*.tsv", crates=("mdm-app",), flags=("extension", "translations"),
+    Rule("i18n/*.tsv", crates=("mdm-app",), flags=("extension", "translations", "phone-shots"),
          why="the app's catalogs"),
+    # Weblate's copy of the catalogs (tools/i18n/po.py): checked against them, never built.
+    Rule("i18n/po/**", flags=("translations",), why="Weblate's PO files"),
     Rule("i18n/style/**", flags=("translations",), why="the translators' style guides"),
     Rule("i18n/terms/**", flags=("translations",), why="the translators' terms"),
     Rule("tools/i18n/**", flags=("translations",), why="the catalog tools"),
@@ -98,34 +113,85 @@ RULES = [
     Rule("fuzz/seeds/zip_directory/**", crates=("mdm-engine",), why="mdm-engine's tests read them"),
     Rule("fuzz/**", flags=("fuzz",), why="the fuzz targets"),
     Rule(".clusterfuzzlite/**", flags=("fuzz",), why="the fuzzing build"),
-    # mdm-tools' tests read the FFmpeg build list.
+    # The built-in User-Agent list a video look-up tries (#2559).
+    Rule("data/user-agents.json", crates=("mdm-tools",), why="include_str! in agents.rs"),
+    # mdm-tools reads the FFmpeg build list: the build its Windows installer brings (#2350), and its tests.
     Rule("tools/release/ffmpeg-builds.txt", crates=("mdm-tools",), why="include_str! in ffmpeg.rs and mesa.rs"),
+    # The version's truth table: mdm-version's tests and the extension's (displayVersion) read it.
+    Rule("tools/release/version-cases.json", crates=("mdm-version",), flags=("extension",),
+         why="include_str! in mdm-version's tests; tools/extension/test.mjs"),
+    # The changelog's fragments (changes/): the Play release notes read them as changelog.py
+    # does, both tested against the same cases (tools/android/release-meta.test.mjs).
+    Rule("tools/release/changelog.py", flags=("android",), why="release-meta.mjs reads changes/ the same way"),
+    Rule("tools/release/changelog-cases.json", flags=("android",), why="release-meta.test.mjs reads it"),
     # Installers: their scripts name the files the updater looks for (mdm-tools' update.rs
     # reads them; the app's lib.rs reads Linux's); the rest is Windows' and macOS'.
     Rule("tools/installer/build-linux.sh", crates=("mdm-app", "mdm-tools"),
          why="include_str! in the app's lib.rs and mdm-tools' update.rs"),
-    Rule("tools/installer/build.ps1", crates=("mdm-tools",), why="include_str! in update.rs"),
-    Rule("tools/installer/mdm.iss", crates=("mdm-tools",), why="include_str! in update.rs"),
+    Rule("tools/installer/build.ps1", crates=("mdm-tools",), why="include_str! in update.rs and ffmpeg.rs"),
+    Rule("tools/installer/mdm.iss", crates=("mdm-tools",), why="include_str! in update.rs and ffmpeg.rs"),
     Rule("tools/installer/build-macos.sh", crates=("mdm-app",), flags=("macos",), why="the macOS build"),
     Rule("tools/installer/**", crates=("mdm-app",), flags=("windows",), why="the Windows installer",
          unless=("tools/installer/build-linux.sh", "tools/installer/build-macos.sh")),
     Rule("tools/safari/**", crates=("mdm-nmhost",), flags=("macos",), why="Safari's relay, tested on macOS"),
     # Android: the Gradle project and its tools.
-    Rule("android/**", flags=("android",), why="the Android project", unless=("**/*.md",)),
+    # phonebrowser.rs' tests check every text the browser's Kotlin side shows is translated.
+    Rule("android/app/src/main/java/com/misterdownloadmanager/android/*.kt", crates=("mdm-app",),
+         flags=("android", "phone-shots"), why="phonebrowser.rs' tests read the browser's texts"),
+    Rule("android/**", flags=("android", "phone-shots"), why="the Android project",
+         unless=("**/*.md",)),
     Rule("tools/android/**", flags=("android",), why="the Android build tools"),
-    Rule("tools/shots/android.sh", flags=("android",), why="the phone's screenshots"),
+    Rule("tools/android/device.sh", flags=("phone-shots",), why="tools/shots/android.sh runs on it"),
+    Rule("tools/shots/android.sh", flags=("android", "phone-shots"), why="the phone's screenshots"),
+    # MDM's own ffmpeg: its recipe builds the APK's (android/app/build.gradle.kts, slimFfmpeg);
+    # its Windows targets are checked by their own workflow (ffmpeg.yml); the ffmpeg MDM installs
+    # on Windows comes from github.com/anefzaoui/mdm-ffmpeg.
+    Rule("tools/ffmpeg/**", flags=("android",), why="the APK's ffmpeg is built from it"),
     # The browser extension and its tools.
     Rule("extension/**", flags=("extension",), why="the browser extension"),
+    Rule("extension/manifest.json", crates=("mdm-app",),
+         why="include_str! in extension.rs' tests (the Windows 7 offer needs its minimum)"),
+    Rule("extension/manifest.firefox.json", crates=("mdm-app",),
+         why="include_str! in extension.rs' tests (the Windows 7 offer needs its minimum)"),
     Rule("tools/extension/**", flags=("extension",), why="the extension's tools"),
     Rule("crates/ipc/src/extension.rs", flags=("extension",), why="tools/extension/check-pack.mjs reads it"),
     # CodeQL's own configuration: every language.
     Rule(".github/codeql/**", flags=("codeql",), why="CodeQL's configuration"),
 ]
 
+# What Android's store compliance job (android.yml's `compliance`, advisory) reads: the release
+# manifests as AGP merges them (the app's manifest, the Gradle files, the dependencies' manifests
+# through the verified dependency list), the store policies' XML (network security, shared file
+# paths), and the job itself. A pull request runs it only for these, even when everything else
+# runs (a Cargo.lock bump); main and manual runs always do. Kotlin sources are left to main.
+STORE = [
+    "android/app/src/main/AndroidManifest.xml",
+    "android/*.gradle.kts",
+    "android/app/*.gradle.kts",
+    "android/gradle.properties",
+    "android/gradle/**",
+    "android/app/src/main/res/xml/**",
+    ".github/workflows/android.yml",
+]
+
+# What CodeQL's Rust analysis reads (build-mode none: the sources and the manifests, no build),
+# and its own configuration and workflow. A pull request analyses Rust (~14 min) only when one
+# of these changed, even when everything else runs (a workflow, a root file); a crate affected
+# only through a file it reads (the docs, the catalogs) has no new Rust to analyse. Main, its
+# weekly run and manual runs analyse every language.
+CODEQL_RUST = [
+    "**/*.rs",
+    "**/Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    ".cargo/**",
+    ".github/codeql/**",
+    ".github/workflows/codeql.yml",
+]
+
 # Read by nothing the pull request CI builds or tests (the website and its workflows, the docs
 # already matched above, notes, the lab and screenshot scripts run by hand, the release-only
-# scripts, MDM's own ffmpeg's recipe and its tests (their own workflow, ffmpeg.yml), the
-# supply-chain scan with its own workflow on every pull request).
+# scripts, the supply-chain scan with its own workflow on every pull request).
 INERT = [
     "**/*.md",
     "website/**",
@@ -135,19 +201,39 @@ INERT = [
     "art/**",
     ".well-known/**",
     ".claude/**",
+    # Rules files AI coding agents read (tools/dev/ai_rules.py writes them): read by no build.
+    ".aider.conf.yml",
+    ".augment-guidelines",
+    ".clinerules",
+    ".cursorrules",
+    ".windsurfrules",
+    ".rules",
+    ".amazonq/**",
+    ".continue/**",
+    ".cursor/**",
+    ".grok/**",
+    ".junie/**",
+    ".kiro/**",
+    ".openhands/**",
+    ".roo/**",
+    ".trae/**",
+    ".windsurf/**",
     ".impeccable/**",
     ".github/FUNDING.yml",
     ".github/dependabot.yml",
     ".github/ISSUE_TEMPLATE/**",
+    # SignPath's artifact configuration: read by SignPath for release.yml's signing requests only.
+    ".signpath/**",
     ".gitignore",
     ".dockerignore",
+    # The docs' spelling words: read by the Docs workflow (docs.yml) only.
+    ".typos.toml",
     "Dockerfile",
     "docker/**",
     "funding.json",
     "LICENSE",
     "tools/bench/**",
     "tools/dev/**",
-    "tools/ffmpeg/**",
     "tools/geo/**",
     "tools/icon/**",
     "tools/lab/**",
@@ -156,8 +242,20 @@ INERT = [
     "tools/release/**",
     "tools/security/**",
     "tools/shots/**",
+    # Rebuilds data/user-agents.json: run by its own workflow, read by no crate; its tests run in
+    # ci.yml's checks job, which runs on every pull request.
+    "tools/useragents/**",
+    # The crash relay (a Cloudflare Worker): tested by its own workflow, crash-relay.yml, on every
+    # pull request that touches it; read by no crate.
+    "services/crash-relay/**",
+    # The comment guard (hides "paste this" lures in issues and discussions): tested by its own
+    # workflow, comment-guard.yml, on every pull request that touches it; read by no crate.
+    "tools/comment-guard/**",
     "tools/demo-cli.ps1",
     "tools/ui-click.ps1",
+    # The Linux desktop entry and AppStream metadata for a Flatpak: installed by its manifest,
+    # read by no crate.
+    "data/linux/**",
 ]
 
 # Lines of a diff that change a help link: help.rs' test reads every crate's and the extension's
@@ -173,9 +271,12 @@ JS_EXT = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html", ".htm", ".vue"}
 CODEQL_LANGUAGES = ["rust", "javascript-typescript", "actions"]
 CRATE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 
+# Linux x64 on a named Ubuntu, not ubuntu-latest: the programs it builds need its glibc or a
+# newer one, and a pull request's are tried in the 24.04 test machines (ci.yml's artifact).
+LINUX = "ubuntu-24.04"
 PR_LEGS = [
     {"os": "windows-latest"},
-    {"os": "ubuntu-latest"},
+    {"os": LINUX},
     {"os": "macos-latest", "experimental": True},
 ]
 EXTRA_LEGS = [
@@ -392,7 +493,7 @@ class Decision:
     def legs(self) -> list[dict]:
         if self.mode == "full":
             return PR_LEGS + ([] if self.event in SCOPED_EVENTS else EXTRA_LEGS)
-        legs = [{"os": "ubuntu-latest"}]
+        legs = [{"os": LINUX}]
         if "windows" in self.flags:
             legs.insert(0, {"os": "windows-latest"})
         if "macos" in self.flags:
@@ -411,14 +512,27 @@ class Decision:
             return flag != "translations" or self.event in SCOPED_EVENTS
         return flag in self.flags
 
+    def store(self) -> bool:
+        """Android's store compliance: on a pull request, only for what it reads (STORE)."""
+        if self.event not in SCOPED_EVENTS:
+            return True
+        if self.mode == "full" and not self.files:
+            return True  # nothing was judged (no base, an error): everything
+        return "store" in self.flags
+
     def codeql_languages(self) -> list[str]:
         if self.mode == "full" or "codeql" in self.flags:
-            return list(CODEQL_LANGUAGES)
-        out = []
-        if "codeql-rust" in self.flags:
-            out.append("rust")
-        if "codeql-js" in self.flags:
-            out.append("javascript-typescript")
+            out = list(CODEQL_LANGUAGES)
+        else:
+            out = []
+            if "codeql-rust" in self.flags:
+                out.append("rust")
+            if "codeql-js" in self.flags:
+                out.append("javascript-typescript")
+        # Rust on a pull request only for its own sources (CODEQL_RUST); when nothing was judged
+        # (no base, an error), every language.
+        if self.event in SCOPED_EVENTS and self.files and "codeql-rust-src" not in self.flags:
+            out = [lang for lang in out if lang != "rust"]
         return out
 
     def outputs(self) -> dict[str, str]:
@@ -431,6 +545,8 @@ class Decision:
             "cargo_args": self.cargo_args(),
             "matrix": json.dumps(self.legs(), separators=(",", ":")),
             "android": b(self.on("android")),
+            "phone_shots": b(self.on("android") and self.on("phone-shots")),
+            "store": b(self.store()),
             "fuzz": b(self.on("fuzz")),
             "extension": b(self.on("extension")),
             "translations": b(self.on("translations")),
@@ -511,6 +627,10 @@ def analyze(files: list[str], graph: Graph, event: str = "pull_request",
         d.reason = "no changed files"
 
     for f in files:
+        if any(matches(f, p) for p in STORE):
+            d.flag("store", f)
+        if any(matches(f, p) for p in CODEQL_RUST):
+            d.flag("codeql-rust-src", f)
         owner, rules, full, inert = classify(f, graph)
         if full:
             d.full(f"root file {f}")
@@ -628,7 +748,7 @@ def summary(d: Decision) -> str:
                      + ", ".join(leg.get("name", leg["os"]) for leg in d.legs()))
     else:
         lines.append("- Rust: nothing to build")
-    for flag in ("android", "fuzz", "extension", "translations"):
+    for flag in ("android", "phone_shots", "store", "fuzz", "extension", "translations"):
         lines.append(f"- {flag}: {'yes' if o[flag] == 'true' else 'no'}")
     langs = d.codeql_languages()
     lines.append(f"- CodeQL: {', '.join(langs) if langs else 'no'}")
